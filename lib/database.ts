@@ -24,21 +24,6 @@ export type WritableStoreKey = (typeof WRITABLE_STORE_KEYS)[number];
 export type LegacyStore = Partial<Record<StoreKey, unknown>>;
 export type StoreSnapshot = Record<StoreKey, unknown>;
 
-const databasePath =
-  process.env.SQLITE_DB_PATH ||
-  join(process.cwd(), "data", "pempek-wong-kito.db");
-mkdirSync(dirname(databasePath), { recursive: true });
-
-const database = new Database(databasePath);
-database.pragma("journal_mode = WAL");
-database.pragma("foreign_keys = ON");
-database.exec(`
-  CREATE TABLE IF NOT EXISTS app_state (
-    key TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-  )
-`);
-
 const initialState: StoreSnapshot = {
   menuData: DEFAULT_MENU,
   usersData: [],
@@ -46,20 +31,66 @@ const initialState: StoreSnapshot = {
   siteTexts: {},
   adminNotifs: [],
 };
-const insertState = database.prepare(
-  "INSERT OR IGNORE INTO app_state (key, value) VALUES (?, ?)",
-);
-for (const key of STORE_KEYS) {
-  insertState.run(key, JSON.stringify(initialState[key]));
-}
-insertState.run("__legacy_imported__", "false");
+function openDatabase() {
+  const databasePath =
+    process.env.SQLITE_DB_PATH ||
+    join(process.cwd(), "data", "pempek-wong-kito.db");
+  mkdirSync(dirname(databasePath), { recursive: true });
 
-const selectState = database.prepare(
-  "SELECT value FROM app_state WHERE key = ?",
-);
-const updateState = database.prepare(
-  "INSERT INTO app_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-);
+  const database = new Database(databasePath);
+  try {
+    try {
+      database.pragma("journal_mode = WAL");
+    } catch (error) {
+      if (!(error instanceof Database.SqliteError) || error.code !== "SQLITE_BUSY")
+        throw error;
+    }
+    database.pragma("foreign_keys = ON");
+
+    const initialize = database.transaction(() => {
+      database.exec(`
+        CREATE TABLE IF NOT EXISTS app_state (
+          key TEXT PRIMARY KEY,
+          value TEXT NOT NULL
+        )
+      `);
+      const insertState = database.prepare(
+        "INSERT OR IGNORE INTO app_state (key, value) VALUES (?, ?)",
+      );
+      for (const key of STORE_KEYS) {
+        insertState.run(key, JSON.stringify(initialState[key]));
+      }
+      insertState.run("__legacy_imported__", "false");
+
+      const selectState = database.prepare(
+        "SELECT value FROM app_state WHERE key = ?",
+      );
+      const updateState = database.prepare(
+        "INSERT INTO app_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+      );
+      const users = readUsers(selectState);
+      const securedUsers = users.map((user) =>
+        user.password && !user.password.startsWith("scrypt$")
+          ? { ...user, password: hashPassword(user.password) }
+          : user,
+      );
+      if (securedUsers.some((user, index) => user !== users[index])) {
+        updateState.run("usersData", JSON.stringify(securedUsers));
+      }
+      return { database, selectState, updateState };
+    });
+    return initialize.immediate();
+  } catch (error) {
+    database.close();
+    throw error;
+  }
+}
+
+let connection: ReturnType<typeof openDatabase> | undefined;
+
+function getConnection() {
+  return (connection ??= openDatabase());
+}
 
 function hashPassword(password: string): string {
   const salt = randomBytes(16).toString("hex");
@@ -71,7 +102,7 @@ function makeUserSafe(user: User): User {
   return safeUser;
 }
 
-function readUsers(): User[] {
+function readUsers(selectState: Database.Statement): User[] {
   const row = selectState.get("usersData") as { value: string };
   return JSON.parse(row.value) as User[];
 }
@@ -85,20 +116,8 @@ function verifyPassword(stored: string | undefined, password: string): boolean {
   return expected.length === actual.length && timingSafeEqual(expected, actual);
 }
 
-const existingUsers = readUsers();
-let usersNeedHashing = false;
-const securedUsers = existingUsers.map((user) => {
-  if (user.password && !user.password.startsWith("scrypt$")) {
-    usersNeedHashing = true;
-    return { ...user, password: hashPassword(user.password) };
-  }
-  return user;
-});
-if (usersNeedHashing) {
-  updateState.run("usersData", JSON.stringify(securedUsers));
-}
-
 export function getStoreSnapshot(): StoreSnapshot {
+  const { selectState } = getConnection();
   return Object.fromEntries(
     STORE_KEYS.map((key) => {
       const row = selectState.get(key) as { value: string };
@@ -114,6 +133,7 @@ export function getStoreSnapshot(): StoreSnapshot {
 }
 
 export function isLegacyImported(): boolean {
+  const { selectState } = getConnection();
   const row = selectState.get("__legacy_imported__") as
     | { value: string }
     | undefined;
@@ -121,10 +141,12 @@ export function isLegacyImported(): boolean {
 }
 
 export function saveStoreValue(key: WritableStoreKey, value: unknown): void {
+  const { updateState } = getConnection();
   updateState.run(key, JSON.stringify(value));
 }
 
 export function importLegacyStore(legacy: LegacyStore): void {
+  const { database, updateState } = getConnection();
   const importOnce = database.transaction(() => {
     if (isLegacyImported()) return;
     for (const key of STORE_KEYS) {
@@ -143,7 +165,7 @@ export function importLegacyStore(legacy: LegacyStore): void {
     }
     updateState.run("__legacy_imported__", "true");
   });
-  importOnce();
+  importOnce.immediate();
 }
 
 export function registerCustomer(
@@ -151,9 +173,10 @@ export function registerCustomer(
   email: string,
   password: string,
 ): User | null {
+  const { database, selectState, updateState } = getConnection();
   let created: User | null = null;
   const register = database.transaction(() => {
-    const users = readUsers();
+    const users = readUsers(selectState);
     if (users.some((user) => user.email.toLowerCase() === email)) return;
     created = {
       id: Date.now(),
@@ -164,7 +187,7 @@ export function registerCustomer(
     };
     updateState.run("usersData", JSON.stringify([...users, created]));
   });
-  register();
+  register.immediate();
   return created ? makeUserSafe(created) : null;
 }
 
@@ -172,7 +195,8 @@ export function authenticateCustomer(
   email: string,
   password: string,
 ): User | null {
-  const user = readUsers().find(
+  const { selectState } = getConnection();
+  const user = readUsers(selectState).find(
     (entry) => entry.email.toLowerCase() === email,
   );
   return user && verifyPassword(user.password, password)
