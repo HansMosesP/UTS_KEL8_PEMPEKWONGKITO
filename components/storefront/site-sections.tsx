@@ -48,7 +48,11 @@ function Reveal({
 }) {
   useEffect(() => {
     const element = document.getElementById(id ?? "");
-    if (!element || !("IntersectionObserver" in window)) return;
+    if (!element) return;
+    if (!("IntersectionObserver" in window)) {
+      element.classList.add("visible");
+      return;
+    }
     const observer = new IntersectionObserver(
       ([entry]) => {
         if (entry.isIntersecting) {
@@ -56,7 +60,6 @@ function Reveal({
           observer.disconnect();
         }
       },
-      { threshold: 0.12 },
     );
     observer.observe(element);
     return () => observer.disconnect();
@@ -116,7 +119,7 @@ export function Hero() {
             <h1>
               {copy("hero.titlePrefix")}{" "}
               <em className="typing-text done">
-                {words[wordIndex] ?? "Wong Kito"}
+                {words[wordIndex % Math.max(words.length, 1)] ?? "Wong Kito"}
               </em>
               <span className="typing-cursor">|</span>
               {copy("hero.titleSuffix")}
@@ -202,6 +205,7 @@ export function StorefrontSections({
 }) {
   const copy = useSiteCopy();
   const { menu, ready } = useStore();
+  const featuredItem = menu.find((item) => item.id === 1);
   const [activeFaq, setActiveFaq] = useState<number | null>(null);
   const [activeLayer, setActiveLayer] = useState<number | null>(null);
   const features = [
@@ -210,11 +214,13 @@ export function StorefrontSections({
     ["👨‍🍳", copy("keunggulan.card3Title"), copy("keunggulan.card3Desc")],
   ];
   const testimonials = [1, 2, 3].map((index) => ({
+    id: index,
     text: copy(`testimoni.t${index}Text`),
     name: copy(`testimoni.t${index}Name`),
     city: copy(`testimoni.t${index}City`),
   }));
   const faqs = [1, 2, 3, 4, 5].map((index) => ({
+    id: index,
     question: copy(`faq.q${index}`),
     answer: copy(`faq.a${index}`),
   }));
@@ -261,13 +267,10 @@ export function StorefrontSections({
               <div className="favorit-price">{copy("favorit.price")}</div>
               <button
                 className="btn-order-fav"
-                onClick={() =>
-                  onAddItem(
-                    menu.find((item) => item.id === 1)?.id ?? menu[0]?.id ?? 1,
-                  )
-                }
+                disabled={!ready || !featuredItem}
+                onClick={() => featuredItem && onAddItem(featuredItem.id)}
               >
-                {copy("favorit.button")}
+                {ready && !featuredItem ? "Menu belum tersedia" : copy("favorit.button")}
               </button>
             </div>
           </div>
@@ -307,7 +310,9 @@ export function StorefrontSections({
                 </article>
               ))
             ) : (
-              <p className="empty-menu">Memuat menu...</p>
+              <p className="empty-menu">
+                {ready ? "Belum ada menu yang tersedia." : "Memuat menu..."}
+              </p>
             )}
           </div>
         </div>
@@ -335,6 +340,7 @@ export function StorefrontSections({
                   <button
                     key={title}
                     className={`anatomi-tab ${activeLayer === index ? "active" : ""}`}
+                    aria-pressed={activeLayer === index}
                     onClick={() =>
                       setActiveLayer(activeLayer === index ? null : index)
                     }
@@ -370,7 +376,7 @@ export function StorefrontSections({
           />
           <div className="testimoni-grid">
             {testimonials.map((item) => (
-              <article className="testimoni-card" key={item.name}>
+              <article className="testimoni-card" key={item.id}>
                 <div className="testimoni-stars">★★★★★</div>
                 <p className="testimoni-text">{item.text}</p>
                 <div className="testimoni-user">
@@ -436,8 +442,8 @@ export function StorefrontSections({
                   <p>
                     {copy("lokasi.address")
                       .split("\n")
-                      .map((line) => (
-                        <span key={line}>
+                      .map((line, index) => (
+                        <span key={index}>
                           {line}
                           <br />
                         </span>
@@ -452,8 +458,8 @@ export function StorefrontSections({
                   <p>
                     {copy("lokasi.hours")
                       .split("\n")
-                      .map((line) => (
-                        <span key={line}>
+                      .map((line, index) => (
+                        <span key={index}>
                           {line}
                           <br />
                         </span>
@@ -468,8 +474,8 @@ export function StorefrontSections({
                   <p>
                     {copy("lokasi.phone")
                       .split("\n")
-                      .map((line) => (
-                        <span key={line}>
+                      .map((line, index) => (
+                        <span key={index}>
                           {line}
                           <br />
                         </span>
@@ -503,7 +509,7 @@ export function StorefrontSections({
             {faqs.map((faq, index) => (
               <div
                 className={`faq-item ${activeFaq === index ? "active" : ""}`}
-                key={faq.question}
+                key={faq.id}
               >
                 <button
                   className="faq-question"

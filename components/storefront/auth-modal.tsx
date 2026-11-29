@@ -15,6 +15,10 @@ export default function AuthModal({
 }) {
   const { users, setUsers, setCurrentUser } = useStore();
   const [mode, setMode] = useState<"login" | "register">("login");
+  const close = () => {
+    setMode("login");
+    onClose();
+  };
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -33,7 +37,10 @@ export default function AuthModal({
         });
         return;
       }
-      if (users.some((user) => user.email.toLowerCase() === email)) {
+      if (
+        email === DEFAULT_ADMIN.email ||
+        users.some((user) => user.email.toLowerCase() === email)
+      ) {
         void Swal.fire({ icon: "error", title: "Email sudah terdaftar" });
         return;
       }
@@ -44,9 +51,10 @@ export default function AuthModal({
         password,
         role: "customer" as const,
       };
-      setUsers([...users, user]);
-      setCurrentUser(user);
-      onClose();
+      if (!setUsers([...users, user])) return;
+      setMode("login");
+      if (!setCurrentUser(user)) return;
+      close();
       void Swal.fire({
         icon: "success",
         title: "Pendaftaran berhasil!",
@@ -56,8 +64,7 @@ export default function AuthModal({
     }
 
     if (email === DEFAULT_ADMIN.email && password === DEFAULT_ADMIN.password) {
-      setCurrentUser(DEFAULT_ADMIN);
-      window.location.assign("/admin");
+      if (setCurrentUser(DEFAULT_ADMIN)) window.location.assign("/admin");
       return;
     }
     const user = users.find(
@@ -72,21 +79,29 @@ export default function AuthModal({
       });
       return;
     }
-    setCurrentUser({ name: user.name, email: user.email, role: "customer" });
-    onClose();
+    if (
+      !setCurrentUser({ name: user.name, email: user.email, role: "customer" })
+    )
+      return;
+    close();
     void Swal.fire({
       toast: true,
       position: "top-end",
       timer: 2200,
       showConfirmButton: false,
       icon: "success",
-      title: `Selamat datang, ${user.name}!`,
+      titleText: `Selamat datang, ${user.name}!`,
     });
   };
 
   return (
-    <Modal open={open} onClose={onClose} className="auth-box">
-      <button className="auth-close" onClick={onClose} aria-label="Tutup">
+    <Modal
+      open={open}
+      onClose={close}
+      className="auth-box"
+      label={mode === "login" ? "Masuk" : "Daftar Akun"}
+    >
+      <button className="auth-close" onClick={close} aria-label="Tutup">
         ×
       </button>
       <h3>{mode === "login" ? "Masuk" : "Daftar Akun"}</h3>

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import {
   Bell,
   ClipboardList,
@@ -11,17 +11,12 @@ import {
   RotateCcw,
   Save,
   Utensils,
-  X,
 } from "lucide-react";
 import Swal from "sweetalert2";
-import {
-  DEFAULT_ADMIN,
-  DEFAULT_MENU,
-  SITE_TEXT_DEFAULTS,
-  SITE_TEXT_FIELDS,
-} from "../../lib/defaults";
+import { SITE_TEXT_DEFAULTS, SITE_TEXT_FIELDS } from "../../lib/defaults";
 import { useStore } from "../../lib/store";
 import type { MenuItem, Order, OrderStatus, SiteTexts } from "../../lib/types";
+import Modal from "../shared/modal";
 
 type AdminTab = "dashboard" | "menu" | "orders" | "texts";
 type OrderFilter = "all" | OrderStatus;
@@ -95,16 +90,14 @@ function Dashboard({ orders, users }: { orders: Order[]; users: number }) {
   const revenue = todayOrders
     .filter((order) => order.status !== "cancel")
     .reduce((sum, order) => sum + order.total, 0);
-  const counts = orders.reduce<Record<string, number>>((result, order) => {
+  const counts = orders.reduce((result, order) => {
     if (order.status !== "cancel")
       order.items.forEach((item) => {
-        result[item.name] = (result[item.name] ?? 0) + item.qty;
+        result.set(item.name, (result.get(item.name) ?? 0) + item.qty);
       });
     return result;
-  }, {});
-  const topMenus = Object.entries(counts)
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 5);
+  }, new Map<string, number>());
+  const topMenus = [...counts].sort((a, b) => b[1] - a[1]).slice(0, 5);
   const bestMenu = topMenus[0]?.[0] ?? "-";
   const sortedOrders = [...orders].sort((a, b) =>
     b.createdAt.localeCompare(a.createdAt),
@@ -239,7 +232,7 @@ function MenuManager({
   onSave,
 }: {
   menu: MenuItem[];
-  onSave: (items: MenuItem[]) => void;
+  onSave: (items: MenuItem[]) => boolean;
 }) {
   const [name, setName] = useState("");
   const [price, setPrice] = useState("");
@@ -252,7 +245,7 @@ function MenuManager({
     const parsedPrice = Number(price);
     if (!name.trim() || !Number.isFinite(parsedPrice) || parsedPrice <= 0)
       return;
-    onSave([
+    const saved = onSave([
       ...menu,
       {
         id: Date.now(),
@@ -262,6 +255,7 @@ function MenuManager({
         img: photo || "/image/Pempek_palembang.jpg",
       },
     ]);
+    if (!saved) return;
     setName("");
     setPrice("");
     setDesc("");
@@ -282,6 +276,10 @@ function MenuManager({
     callback: (image: string) => void,
   ) => {
     if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      void Swal.fire({ icon: "error", title: "Pilih file gambar" });
+      return;
+    }
     if (file.size > 2 * 1024 * 1024) {
       void Swal.fire({
         icon: "error",
@@ -291,7 +289,11 @@ function MenuManager({
       return;
     }
     try {
-      callback(await readFile(file));
+      const source = await readFile(file);
+      const image = new Image();
+      image.src = source;
+      await image.decode();
+      callback(source);
     } catch {
       void Swal.fire({ icon: "error", title: "Foto tidak dapat dibaca" });
     }
@@ -319,9 +321,10 @@ function MenuManager({
       price: Number(data.get("price")),
       desc: String(data.get("desc")).trim(),
     };
-    if (!updated.name || updated.price <= 0) return;
-    onSave(menu.map((item) => (item.id === updated.id ? updated : item)));
-    setEditing(null);
+    if (!updated.name || !Number.isFinite(updated.price) || updated.price <= 0)
+      return;
+    if (onSave(menu.map((item) => (item.id === updated.id ? updated : item))))
+      setEditing(null);
   };
 
   return (
@@ -406,13 +409,14 @@ function MenuManager({
         </div>
       </div>
       {editing && (
-        <div
-          className="edit-modal show"
-          onMouseDown={(event) =>
-            event.target === event.currentTarget && setEditing(null)
-          }
+        <Modal
+          open
+          onClose={() => setEditing(null)}
+          overlayClassName="edit-modal show"
+          className="edit-box"
+          label="Edit Menu"
         >
-          <form className="edit-box" onSubmit={saveEdit}>
+          <form onSubmit={saveEdit}>
             <button
               type="button"
               className="edit-close"
@@ -433,31 +437,44 @@ function MenuManager({
                   accept="image/*"
                   onChange={(event) =>
                     void selectPhoto(event.target.files?.[0], (image) =>
-                      setEditing({ ...editing, img: image }),
+                      setEditing((current) =>
+                        current?.id === editing.id
+                          ? { ...current, img: image }
+                          : current,
+                      ),
                     )
                   }
                 />
               </label>
             </div>
-            <label className="edit-label">Nama Menu</label>
+            <label className="edit-label" htmlFor="edit-menu-name">
+              Nama Menu
+            </label>
             <input
               className="form-control"
+              id="edit-menu-name"
               name="name"
               defaultValue={editing.name}
               required
             />
-            <label className="edit-label">Harga (Rp)</label>
+            <label className="edit-label" htmlFor="edit-menu-price">
+              Harga (Rp)
+            </label>
             <input
               className="form-control"
+              id="edit-menu-price"
               name="price"
               type="number"
               min="1"
               defaultValue={editing.price}
               required
             />
-            <label className="edit-label">Deskripsi</label>
+            <label className="edit-label" htmlFor="edit-menu-description">
+              Deskripsi
+            </label>
             <textarea
               className="form-control"
+              id="edit-menu-description"
               name="desc"
               defaultValue={editing.desc}
             />
@@ -474,7 +491,7 @@ function MenuManager({
               </button>
             </div>
           </form>
-        </div>
+        </Modal>
       )}
     </section>
   );
@@ -482,23 +499,17 @@ function MenuManager({
 
 function OrderManager({
   orders,
-  onSave,
+  onStatus,
+  onDelete,
 }: {
   orders: Order[];
-  onSave: (items: Order[]) => void;
+  onStatus: (id: string, status: OrderStatus) => void;
+  onDelete: (id: string) => void;
 }) {
   const [filter, setFilter] = useState<OrderFilter>("all");
   const visibleOrders = orders
     .filter((order) => filter === "all" || order.status === filter)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  const updateStatus = (id: string, status: OrderStatus) =>
-    onSave(
-      orders.map((order) =>
-        order.id === id
-          ? { ...order, status, updatedAt: new Date().toISOString() }
-          : order,
-      ),
-    );
   const removeOrder = async (id: string) => {
     const result = await Swal.fire({
       icon: "warning",
@@ -507,7 +518,7 @@ function OrderManager({
       confirmButtonText: "Ya, Hapus",
       cancelButtonText: "Batal",
     });
-    if (result.isConfirmed) onSave(orders.filter((order) => order.id !== id));
+    if (result.isConfirmed) onDelete(id);
   };
   return (
     <section className="tab-content active">
@@ -533,7 +544,7 @@ function OrderManager({
               <OrderCard
                 key={order.id}
                 order={order}
-                onStatus={updateStatus}
+                onStatus={onStatus}
                 onDelete={() => void removeOrder(order.id)}
               />
             ))
@@ -636,7 +647,7 @@ function TextEditor({
   onSave,
 }: {
   savedTexts: SiteTexts;
-  onSave: (texts: SiteTexts) => void;
+  onSave: (texts: SiteTexts) => boolean;
 }) {
   const [group, setGroup] = useState("all");
   const [draft, setDraft] = useState<SiteTexts>(savedTexts);
@@ -670,7 +681,7 @@ function TextEditor({
         ([key, value]) => value !== SITE_TEXT_DEFAULTS[key],
       ),
     );
-    onSave(compact);
+    if (!onSave(compact)) return;
     setDirty(false);
     void Swal.fire({
       toast: true,
@@ -690,9 +701,8 @@ function TextEditor({
       confirmButtonText: "Ya, Kembalikan",
       cancelButtonText: "Batal",
     });
-    if (result.isConfirmed) {
+    if (result.isConfirmed && onSave({})) {
       setDraft({});
-      onSave({});
       setDirty(false);
     }
   };
@@ -820,39 +830,13 @@ export default function AdminPanel() {
   } = useStore();
   const [tab, setTab] = useState<AdminTab>("dashboard");
   const [notificationsOpen, setNotificationsOpen] = useState(false);
-  const lastOrderCount = useRef(-1);
   const unread = notifications.filter((item) => !item.read).length;
 
   useEffect(() => {
     if (ready && currentUser?.role !== "admin") window.location.replace("/");
   }, [ready, currentUser]);
 
-  useEffect(() => {
-    if (!ready) return;
-    if (lastOrderCount.current < 0) {
-      lastOrderCount.current = orders.length;
-      return;
-    }
-    if (orders.length <= lastOrderCount.current) {
-      lastOrderCount.current = orders.length;
-      return;
-    }
-    const newOrders = orders.slice(lastOrderCount.current);
-    lastOrderCount.current = orders.length;
-    const next = newOrders.map((order) => ({
-      id: Date.now() + Math.random(),
-      title: `Pesanan Baru: ${order.id}`,
-      body: `${order.userName} - ${order.items.length} item - ${money(order.total)}`,
-      read: false,
-      time: new Date().toISOString(),
-    }));
-    setNotifications([...next, ...notifications]);
-  }, [orders, ready]);
-
-  const sortedNotifications = useMemo(
-    () => notifications.slice(0, 20),
-    [notifications],
-  );
+  const recentNotifications = notifications.slice(0, 20);
   const addStatusNotification = (order: Order) => {
     const item = {
       id: Date.now(),
@@ -863,13 +847,17 @@ export default function AdminPanel() {
     };
     setNotifications([item, ...notifications]);
   };
-  const updateOrders = (next: Order[]) => {
-    const changed = next.find((item) =>
-      orders.some((old) => old.id === item.id && old.status !== item.status),
+  const updateOrderStatus = (id: string, status: OrderStatus) => {
+    let changed: Order | undefined;
+    const saved = setOrders((current) =>
+      current.map((order) => {
+        if (order.id !== id || order.status === status) return order;
+        changed = { ...order, status, updatedAt: new Date().toISOString() };
+        return changed;
+      }),
     );
-    if (changed && (changed.status === "shipped" || changed.status === "done"))
+    if (saved && changed && (status === "shipped" || status === "done"))
       addStatusNotification(changed);
-    setOrders(next);
   };
   const logout = async () => {
     const result = await Swal.fire({
@@ -880,8 +868,7 @@ export default function AdminPanel() {
       confirmButtonText: "Ya, Logout",
       cancelButtonText: "Batal",
     });
-    if (result.isConfirmed) {
-      setCurrentUser(null);
+    if (result.isConfirmed && setCurrentUser(null)) {
       window.location.assign("/");
     }
   };
@@ -908,8 +895,8 @@ export default function AdminPanel() {
           <button onClick={markAllRead}>Tandai semua dibaca</button>
         </div>
         <div className="notif-list">
-          {sortedNotifications.length ? (
-            sortedNotifications.map((item) => (
+          {recentNotifications.length ? (
+            recentNotifications.map((item) => (
               <button
                 className={`notif-item ${item.read ? "" : "unread"}`}
                 key={item.id}
@@ -967,7 +954,13 @@ export default function AdminPanel() {
         )}
         {tab === "menu" && <MenuManager menu={menu} onSave={setMenu} />}
         {tab === "orders" && (
-          <OrderManager orders={orders} onSave={updateOrders} />
+          <OrderManager
+            orders={orders}
+            onStatus={updateOrderStatus}
+            onDelete={(id) =>
+              setOrders((current) => current.filter((order) => order.id !== id))
+            }
+          />
         )}
         {tab === "texts" && (
           <TextEditor savedTexts={siteTexts} onSave={setSiteTexts} />

@@ -45,7 +45,7 @@ export default function SiteHeader({
       cancelButtonText: "Batal",
       confirmButtonColor: "#24160D",
     });
-    if (result.isConfirmed) setCurrentUser(null);
+    if (result.isConfirmed && setCurrentUser(null)) setUserOpen(false);
   };
 
   return (
@@ -118,6 +118,7 @@ export default function SiteHeader({
           <button
             className="menu-btn"
             aria-label={mobileOpen ? "Tutup menu" : "Buka menu"}
+            aria-expanded={mobileOpen}
             onClick={() => setMobileOpen((open) => !open)}
           >
             {mobileOpen ? <X /> : <MenuIcon />}

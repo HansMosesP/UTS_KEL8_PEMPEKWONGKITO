@@ -6,9 +6,25 @@ import {
   useEffect,
   useMemo,
   useState,
+  type Dispatch,
   type ReactNode,
+  type SetStateAction,
 } from "react";
-import { DEFAULT_ADMIN, DEFAULT_MENU } from "./defaults";
+import Swal from "sweetalert2";
+import {
+  isCartItem,
+  isMenuItem,
+  isNotification,
+  isNumber,
+  isOrder,
+  isRecord,
+  isUser,
+  normalizeImage,
+  persist,
+  readList,
+  readValue,
+} from "./browser-storage";
+import { DEFAULT_MENU } from "./defaults";
 import type {
   AppStore,
   CartItem,
@@ -21,17 +37,17 @@ import type {
 
 const StoreContext = createContext<AppStore | null>(null);
 
-function readValue<T>(key: string, fallback: T): T {
-  try {
-    const value = localStorage.getItem(key);
-    return value === null ? fallback : (JSON.parse(value) as T);
-  } catch {
-    return fallback;
+function save<T>(key: string, value: T, setState: Dispatch<SetStateAction<T>>) {
+  if (!persist(key, value)) {
+    void Swal.fire({
+      icon: "error",
+      title: "Perubahan belum tersimpan",
+      text: "Penyimpanan browser penuh atau tidak tersedia. Periksa pengaturan penyimpanan lalu coba lagi.",
+    });
+    return false;
   }
-}
-
-function persist<T>(key: string, value: T) {
-  localStorage.setItem(key, JSON.stringify(value));
+  setState(value);
+  return true;
 }
 
 export function StoreProvider({ children }: { children: ReactNode }) {
@@ -40,36 +56,71 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [cart, setCartState] = useState<CartItem[]>([]);
   const [users, setUsersState] = useState<User[]>([]);
   const [orders, setOrdersState] = useState<Order[]>([]);
+  const [shipping, setShippingState] = useState(0);
   const [currentUser, setCurrentUserState] = useState<User | null>(null);
   const [siteTexts, setSiteTextsState] = useState<SiteTexts>({});
   const [notifications, setNotificationsState] = useState<Notification[]>([]);
 
   useEffect(() => {
-    if (!localStorage.getItem("menuData"))
-      localStorage.setItem("menuData", JSON.stringify(DEFAULT_MENU));
-    if (!localStorage.getItem("adminData"))
-      localStorage.setItem("adminData", JSON.stringify(DEFAULT_ADMIN));
-    if (!localStorage.getItem("usersData"))
-      localStorage.setItem("usersData", "[]");
-    if (!localStorage.getItem("ordersData"))
-      localStorage.setItem("ordersData", "[]");
+    const readers = new Map<string, () => void>([
+      [
+        "menuData",
+        () =>
+          setMenuState(
+            readList("menuData", isMenuItem, DEFAULT_MENU).map(normalizeImage),
+          ),
+      ],
+      [
+        "cartData",
+        () =>
+          setCartState(readList("cartData", isCartItem).map(normalizeImage)),
+      ],
+      ["usersData", () => setUsersState(readList("usersData", isUser))],
+      ["ordersData", () => setOrdersState(readList("ordersData", isOrder))],
+      [
+        "loggedInUser",
+        () => {
+          const user = readValue("loggedInUser");
+          setCurrentUserState(isUser(user) ? user : null);
+        },
+      ],
+      [
+        "siteTexts",
+        () => {
+          const texts = readValue("siteTexts");
+          setSiteTextsState(
+            isRecord(texts)
+              ? Object.fromEntries(
+                  Object.entries(texts).filter(
+                    (entry): entry is [string, string] =>
+                      typeof entry[1] === "string",
+                  ),
+                )
+              : {},
+          );
+        },
+      ],
+      [
+        "adminNotifs",
+        () => setNotificationsState(readList("adminNotifs", isNotification)),
+      ],
+      [
+        "lastOngkir",
+        () => {
+          const value = readValue("lastOngkir");
+          setShippingState(isNumber(value) && value > 0 ? value : 0);
+        },
+      ],
+    ]);
+    const sync = (event: StorageEvent) => {
+      if (event.key === null) readers.forEach((read) => read());
+      else readers.get(event.key)?.();
+    };
 
-    const storedMenu = readValue<MenuItem[]>("menuData", DEFAULT_MENU).map(
-      (item) => ({
-        ...item,
-        img: item.img
-          .replace(/^image\//, "/image/")
-          .replace("/image/kapal-selam.jpg", "/image/kapal-Selam.jpg"),
-      }),
-    );
-    setMenuState(storedMenu);
-    setCartState(readValue<CartItem[]>("cartData", []));
-    setUsersState(readValue<User[]>("usersData", []));
-    setOrdersState(readValue<Order[]>("ordersData", []));
-    setCurrentUserState(readValue<User | null>("loggedInUser", null));
-    setSiteTextsState(readValue<SiteTexts>("siteTexts", {}));
-    setNotificationsState(readValue<Notification[]>("adminNotifs", []));
+    readers.forEach((read) => read());
     setReady(true);
+    window.addEventListener("storage", sync);
+    return () => window.removeEventListener("storage", sync);
   }, []);
 
   const value = useMemo<AppStore>(
@@ -79,63 +130,67 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       cart,
       users,
       orders,
+      shipping,
       currentUser,
       siteTexts,
       notifications,
-      setMenu: (next) => {
-        setMenuState(next);
-        persist("menuData", next);
+      setMenu: (next) => save("menuData", next, setMenuState),
+      setCart: (next) => save("cartData", next, setCartState),
+      setUsers: (next) => save("usersData", next, setUsersState),
+      setOrders: (update) =>
+        save(
+          "ordersData",
+          update(readList("ordersData", isOrder, orders)),
+          setOrdersState,
+        ),
+      placeOrder: (order) => {
+        const latestOrders = readList("ordersData", isOrder, orders);
+        if (!save("ordersData", [...latestOrders, order], setOrdersState))
+          return false;
+
+        persist("cartData", null);
+        setCartState([]);
+        const notification = {
+          id: Date.now() + Math.random(),
+          title: `Pesanan Baru: ${order.id}`,
+          body: `${order.userName} - ${order.items.length} item - Rp ${order.total.toLocaleString("id-ID")}`,
+          read: false,
+          time: order.createdAt,
+        };
+        const nextNotifications = [
+          notification,
+          ...readList("adminNotifs", isNotification, notifications),
+        ];
+        if (persist("adminNotifs", nextNotifications))
+          setNotificationsState(nextNotifications);
+        return true;
       },
-      setCart: (next) => {
-        setCartState(next);
-        persist("cartData", next);
-      },
-      setUsers: (next) => {
-        setUsersState(next);
-        persist("usersData", next);
-      },
-      setOrders: (next) => {
-        setOrdersState(next);
-        persist("ordersData", next);
+      setShipping: (next) => {
+        setShippingState(next);
+        persist("lastOngkir", next);
       },
       setCurrentUser: (next) => {
         const session = next
           ? { name: next.name, email: next.email, role: next.role }
           : null;
-        setCurrentUserState(session);
-        if (session) persist("loggedInUser", session);
-        else localStorage.removeItem("loggedInUser");
+        return save("loggedInUser", session, setCurrentUserState);
       },
-      setSiteTexts: (next) => {
-        setSiteTextsState(next);
-        persist("siteTexts", next);
-      },
-      setNotifications: (next) => {
-        setNotificationsState(next);
-        persist("adminNotifs", next);
-      },
+      setSiteTexts: (next) => save("siteTexts", next, setSiteTextsState),
+      setNotifications: (next) =>
+        save("adminNotifs", next, setNotificationsState),
     }),
-    [ready, menu, cart, users, orders, currentUser, siteTexts, notifications],
+    [
+      ready,
+      menu,
+      cart,
+      users,
+      orders,
+      shipping,
+      currentUser,
+      siteTexts,
+      notifications,
+    ],
   );
-
-  useEffect(() => {
-    const sync = (event: Event) => {
-      const key = (event as StorageEvent).key;
-      if (key === "menuData") setMenuState(readValue("menuData", DEFAULT_MENU));
-      if (key === "cartData") setCartState(readValue("cartData", []));
-      if (key === "usersData") setUsersState(readValue("usersData", []));
-      if (key === "ordersData") setOrdersState(readValue("ordersData", []));
-      if (key === "loggedInUser")
-        setCurrentUserState(readValue("loggedInUser", null));
-      if (key === "siteTexts") setSiteTextsState(readValue("siteTexts", {}));
-      if (key === "adminNotifs")
-        setNotificationsState(readValue("adminNotifs", []));
-    };
-    window.addEventListener("storage", sync);
-    return () => {
-      window.removeEventListener("storage", sync);
-    };
-  }, []);
 
   return (
     <StoreContext.Provider value={value}>{children}</StoreContext.Provider>

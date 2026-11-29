@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { type FormEvent } from "react";
 import Swal from "sweetalert2";
 import { useStore } from "../../lib/store";
 import type { Order } from "../../lib/types";
@@ -24,11 +24,10 @@ export function CartModal({
   onClose: () => void;
   onCheckout: () => void;
 }) {
-  const { cart, setCart } = useStore();
-  const [shipping, setShipping] = useState(0);
-  useEffect(() => {
-    if (open) setShipping(Number(localStorage.getItem("lastOngkir") ?? 0));
-  }, [open]);
+  const { cart, setCart, shipping: savedShipping } = useStore();
+  const shipping = cart.length
+    ? (cities.find(([price]) => price === savedShipping)?.[0] ?? 0)
+    : 0;
   const subtotal = cart.reduce((sum, item) => sum + item.price * item.qty, 0);
   const changeQty = (id: number, delta: number) =>
     setCart(
@@ -42,7 +41,12 @@ export function CartModal({
     );
 
   return (
-    <Modal open={open} onClose={onClose} className="cart-box">
+    <Modal
+      open={open}
+      onClose={onClose}
+      className="cart-box"
+      label="Keranjang Belanja"
+    >
       <button className="auth-close" onClick={onClose} aria-label="Tutup">
         ×
       </button>
@@ -96,10 +100,14 @@ export function CartModal({
         </div>
         <div className="cart-row">
           <span>Ongkos Kirim</span>
-          <strong>{formatPrice(shipping)}</strong>
+          <strong>
+            {cart.length && !shipping
+              ? "Dihitung saat checkout"
+              : formatPrice(shipping)}
+          </strong>
         </div>
         <div className="cart-row total">
-          <span>Total</span>
+          <span>{cart.length && !shipping ? "Total sementara" : "Total"}</span>
           <strong>{formatPrice(subtotal + shipping)}</strong>
         </div>
       </div>
@@ -123,17 +131,16 @@ export function CheckoutModal({
   onClose: () => void;
   onSuccess: (orderId: string) => void;
 }) {
-  const { cart, currentUser, orders, setCart, setOrders } = useStore();
-  const [cityIndex, setCityIndex] = useState(0);
+  const {
+    cart,
+    currentUser,
+    shipping: savedShipping,
+    setShipping,
+    placeOrder,
+  } = useStore();
   const subtotal = cart.reduce((sum, item) => sum + item.price * item.qty, 0);
-  const shipping = cities[cityIndex][0];
-
-  useEffect(() => {
-    if (open) {
-      setCityIndex(0);
-      localStorage.setItem("lastOngkir", String(cities[0][0]));
-    }
-  }, [open]);
+  const [shipping, city] =
+    cities.find(([price]) => price === savedShipping) ?? cities[0];
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -142,7 +149,20 @@ export function CheckoutModal({
     const name = String(data.get("name") ?? "").trim();
     const phone = String(data.get("phone") ?? "").trim();
     const address = String(data.get("address") ?? "").trim();
-    if (phone.length < 9) {
+    if (!name || !address) {
+      void Swal.fire({
+        icon: "warning",
+        title: "Data pengiriman belum lengkap",
+        text: "Isi nama penerima dan alamat pengiriman.",
+      });
+      return;
+    }
+    const digits = phone.replace(/\D/g, "");
+    if (
+      !/^\+?[\d\s().-]+$/.test(phone) ||
+      digits.length < 9 ||
+      digits.length > 15
+    ) {
       void Swal.fire({
         icon: "error",
         title: "Nomor HP tidak valid",
@@ -150,29 +170,34 @@ export function CheckoutModal({
       });
       return;
     }
-    const id = `PWK-${Date.now().toString().slice(-8)}`;
+    const id = `PWK-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
     const order: Order = {
       id,
       userEmail: currentUser?.email ?? "guest",
       userName: name,
       phone,
       address,
-      city: `${cities[cityIndex][1]} (${formatPrice(shipping)})`,
+      city: `${city} (${formatPrice(shipping)})`,
       payment: String(data.get("payment")),
-      items: cart,
+      items: cart.map(({ id, name, price, qty }) => ({ id, name, price, qty })),
       subtotal,
       ongkir: shipping,
       total: subtotal + shipping,
       status: "pending",
       createdAt: new Date().toISOString(),
     };
-    setOrders([...orders, order]);
-    setCart([]);
+    if (!placeOrder(order)) return;
+    setShipping(shipping);
     onSuccess(id);
   };
 
   return (
-    <Modal open={open} onClose={onClose} className="checkout-box">
+    <Modal
+      open={open}
+      onClose={onClose}
+      className="checkout-box"
+      label="Checkout"
+    >
       <button className="auth-close" onClick={onClose} aria-label="Tutup">
         ×
       </button>
@@ -206,15 +231,11 @@ export function CheckoutModal({
         <select
           className="form-select"
           id="coCity"
-          value={cityIndex}
-          onChange={(event) => {
-            const index = Number(event.target.value);
-            setCityIndex(index);
-            localStorage.setItem("lastOngkir", String(cities[index][0]));
-          }}
+          value={shipping}
+          onChange={(event) => setShipping(Number(event.target.value))}
         >
-          {cities.map(([price, city], index) => (
-            <option value={index} key={city}>
+          {cities.map(([price, city]) => (
+            <option value={price} key={city}>
               {city} ({formatPrice(price)})
             </option>
           ))}
@@ -242,7 +263,11 @@ export function CheckoutModal({
             <strong>{formatPrice(subtotal + shipping)}</strong>
           </div>
         </div>
-        <button type="submit" className="btn-checkout btn btn-primary">
+        <button
+          type="submit"
+          className="btn-checkout btn btn-primary"
+          disabled={!cart.length}
+        >
           Buat Pesanan
         </button>
       </form>
@@ -262,6 +287,7 @@ export function SuccessModal({
       open={Boolean(orderId)}
       onClose={onClose}
       className="auth-box success-box"
+      label="Pesanan Berhasil"
     >
       <div className="success-icon">✓</div>
       <h3>Pesanan Berhasil!</h3>
@@ -297,7 +323,12 @@ export function CustomerOrdersModal({
     cancel: "Dibatalkan",
   };
   return (
-    <Modal open={open} onClose={onClose} className="customer-box">
+    <Modal
+      open={open && currentUser?.role === "customer"}
+      onClose={onClose}
+      className="customer-box"
+      label="Pesanan Saya"
+    >
       <button className="auth-close" onClick={onClose} aria-label="Tutup">
         ×
       </button>

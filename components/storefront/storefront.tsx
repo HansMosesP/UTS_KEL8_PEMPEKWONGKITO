@@ -25,20 +25,21 @@ export default function Storefront() {
     const item = menu.find((entry) => entry.id === id);
     if (!item) return;
     const existing = cart.find((entry) => entry.id === id);
-    setCart(
+    const saved = setCart(
       existing
         ? cart.map((entry) =>
             entry.id === id ? { ...entry, qty: entry.qty + 1 } : entry,
           )
         : [...cart, { ...item, qty: 1 }],
     );
+    if (!saved) return;
     void Swal.fire({
       toast: true,
       position: "top-end",
       timer: 2200,
       showConfirmButton: false,
       icon: "success",
-      title: `${item.name} masuk keranjang`,
+      titleText: `${item.name} masuk keranjang`,
     });
   };
 

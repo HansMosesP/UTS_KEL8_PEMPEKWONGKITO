@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useStore } from "../../lib/store";
 
 export default function CustomerDashboard() {
-  const { currentUser, orders } = useStore();
+  const { ready, currentUser, orders } = useStore();
   const userOrders = orders
     .filter((order) => order.userEmail === currentUser?.email)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -16,9 +16,11 @@ export default function CustomerDashboard() {
       <main className="section customer-dashboard">
         <h2>Pesanan Anda</h2>
         <p>
-          {currentUser
-            ? `Halo, ${currentUser.name}. Berikut riwayat pesanan Anda.`
-            : "Silahkan pilih menu favorit kami."}
+          {!ready
+            ? "Memuat riwayat pesanan..."
+            : currentUser
+              ? `Halo, ${currentUser.name}. Berikut riwayat pesanan Anda.`
+              : "Silakan pilih menu favorit kami."}
         </p>
         {currentUser && userOrders.length > 0 && (
           <div className="order-history">
@@ -39,7 +41,10 @@ export default function CustomerDashboard() {
             ))}
           </div>
         )}
-        {!currentUser && (
+        {ready && currentUser && userOrders.length === 0 && (
+          <p>Belum ada pesanan.</p>
+        )}
+        {ready && !currentUser && (
           <p>
             <Link href="/">Masuk untuk melihat pesanan</Link>
           </p>
